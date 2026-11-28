@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { api, type RenameReport, type Workspace } from "@/lib/api"
-import { initBootstrap, isTauriRuntime, pickFolderNative } from "@/lib/bootstrap"
+import { getBootstrap, initBootstrap, isTauriRuntime, pickFolderNative } from "@/lib/bootstrap"
 import {
   cutsToSyncScenes,
   type ParentToPreviewMessage,
@@ -14,7 +14,6 @@ import {
   X,
   FolderDown,
   FolderOpen,
-  LocateFixed,
   Play,
   Radar,
   Square,
@@ -31,6 +30,7 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import { WorkspaceRow } from "./views/WorkspaceRow"
+import { WorkspaceInspector } from "./views/WorkspaceInspector"
 import { FilterBar } from "./views/FilterBar"
 import { matchesFilter, sortWorkspaces, type FilterState } from "./lib/workspaceFilter"
 import { BatchActionBar } from "./views/BatchActionBar"
@@ -41,9 +41,11 @@ import { CollectDialog } from "./views/CollectDialog"
 import { RenameDialog } from "./views/RenameDialog"
 import { DoctorDialog } from "./views/DoctorDialog"
 import { Logo } from "./components/Logo"
+import { WindowControls } from "./components/WindowControls"
 
 const VIDEO_EXT_RE = /\.(mp4|mkv|mov|avi|m4v|webm)$/i
 const FOLLOW_PLAYBACK_STORAGE_KEY = "vsplit:follow-playback"
+const SPLIT_WIDTH_STORAGE_KEY = "vsplit:split-width"
 
 function readInitialFollowPlayback(): boolean {
   try {
@@ -51,6 +53,17 @@ function readInitialFollowPlayback(): boolean {
   } catch {
     return true
   }
+}
+
+function readInitialSplitWidth(): number {
+  try {
+    const raw = window.localStorage.getItem(SPLIT_WIDTH_STORAGE_KEY)
+    const parsed = raw ? parseFloat(raw) : NaN
+    if (Number.isFinite(parsed)) return Math.min(60, Math.max(26, parsed))
+  } catch {
+    // ignore storage errors
+  }
+  return 42
 }
 
 function folderBasename(p: string): string {
@@ -63,7 +76,6 @@ export default function App() {
   const [workingRoot, setWorkingRoot] = useState<string | null>(null)
   const [recentFolders, setRecentFolders] = useState<string[]>([])
   const [workspaces, setWorkspaces] = useState<Workspace[]>([])
-  const [expanded, setExpanded] = useState<string | null>(null)
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [lastSelectedSlug, setLastSelectedSlug] = useState<string | null>(null)
   const [filter, setFilter] = useState<FilterState>({ status: "any", stage: "any", slug: "", sort: "name" })
@@ -72,7 +84,10 @@ export default function App() {
   const [configRevision, setConfigRevision] = useState(0)
   const [cutsSlug, setCutsSlug] = useState<string | null>(null)
   const [externalCutsEvent, setExternalCutsEvent] = useState<{ slug: string; hash: string } | null>(null)
-  const [previewSlug, setPreviewSlug] = useState<string | null>(null)
+  const [activeSlug, setActiveSlug] = useState<string | null>(null)
+  const [leftPanePct, setLeftPanePct] = useState<number>(readInitialSplitWidth)
+  const [isResizing, setIsResizing] = useState(false)
+  const splitContainerRef = useRef<HTMLDivElement | null>(null)
   const [followPlayback, setFollowPlayback] = useState<boolean>(readInitialFollowPlayback)
   const [previewPlayback, setPreviewPlayback] = useState<{
     slug: string
@@ -161,13 +176,14 @@ export default function App() {
             setDragActive(false)
             const dropped = ev.payload.paths?.[0]
             if (!dropped) return
-            setPreviewSlug(null)
+            setActiveSlug(null)
             setRenameOpen(false)
             try {
               if (VIDEO_EXT_RE.test(dropped)) {
                 const res = await api.project.adoptFile(dropped)
                 setWorkingRoot(res.working_root)
                 setRecentFolders(res.recent)
+                setActiveSlug(res.slug)
                 refetch()
                 setBanner(`Adopted ${res.slug}`)
               } else {
@@ -203,7 +219,7 @@ export default function App() {
       refetch()
     } else if (ev.type === "project_changed") {
       setWorkingRoot(ev.working_root)
-      setPreviewSlug(null)
+      setActiveSlug(null)
       setCutsSlug(null)
       setRenameOpen(false)
       refetch()
@@ -225,7 +241,7 @@ export default function App() {
       }
     }
     if (!target) return
-    setPreviewSlug(null)
+    setActiveSlug(null)
     setCutsSlug(null)
     setRenameOpen(false)
     setSelected(new Set())
@@ -282,10 +298,16 @@ export default function App() {
     }
   }
 
+  const activeWorkspace = useMemo(
+    () => (activeSlug ? workspaces.find((w) => w.slug === activeSlug) ?? null : null),
+    [workspaces, activeSlug],
+  )
+  const previewSlug = activeWorkspace?.stages.preview === "done" ? activeWorkspace.slug : null
+
   // Release Windows file handles on preview/<slug>/source-proxy.mp4 before clean/reset/rename.
   const handleBeforeMutateWorkspace = useCallback((slugs: string[]) => {
-    if (previewSlug && slugs.includes(previewSlug)) {
-      setPreviewSlug(null)
+    if (activeSlug && slugs.includes(activeSlug)) {
+      setActiveSlug(null)
     }
     if (cutsSlug && slugs.includes(cutsSlug)) {
       setCutsSlug(null)
@@ -293,7 +315,37 @@ export default function App() {
     if (logOpen && slugs.includes(logOpen.slug)) {
       setLogOpen(null)
     }
-  }, [previewSlug, cutsSlug, logOpen])
+  }, [activeSlug, cutsSlug, logOpen])
+
+  // Resizable split divider drag handling
+  useEffect(() => {
+    if (!isResizing) return
+    const onMove = (ev: MouseEvent) => {
+      const container = splitContainerRef.current
+      if (!container) return
+      const rect = container.getBoundingClientRect()
+      if (rect.width <= 0) return
+      const pct = Math.min(60, Math.max(26, ((ev.clientX - rect.left) / rect.width) * 100))
+      setLeftPanePct(pct)
+    }
+    const onUp = () => {
+      setIsResizing(false)
+    }
+    window.addEventListener("mousemove", onMove)
+    window.addEventListener("mouseup", onUp)
+    return () => {
+      window.removeEventListener("mousemove", onMove)
+      window.removeEventListener("mouseup", onUp)
+    }
+  }, [isResizing])
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(SPLIT_WIDTH_STORAGE_KEY, leftPanePct.toFixed(1))
+    } catch {
+      // ignore storage errors
+    }
+  }, [leftPanePct])
 
   const activePreviewScenes = useMemo<PreviewSyncScene[] | null>(() => {
     if (!previewSlug) return null
@@ -387,7 +439,7 @@ export default function App() {
       postToPreview(slug, { type: "vsplit:seek", time: timeSeconds, play: true })
     } else {
       pendingSeekRef.current = { slug, time: timeSeconds, play: true }
-      setPreviewSlug(slug)
+      setActiveSlug(slug)
     }
   }, [previewSlug, postToPreview])
 
@@ -411,7 +463,7 @@ export default function App() {
         for (const slug of oldSlugs) next.delete(slug)
         return next
       })
-      setExpanded((prev) => (prev && oldSlugs.has(prev) ? null : prev))
+      setActiveSlug((prev) => (prev && oldSlugs.has(prev) ? null : prev))
       setLastSelectedSlug((prev) => (prev && oldSlugs.has(prev) ? null : prev))
     }
     const parts = [
@@ -446,7 +498,19 @@ export default function App() {
     )
     .map((w) => w.slug)
 
-  const toggleExpand = (slug: string) => setExpanded((e) => (e === slug ? null : slug))
+  const handleOpenCuts = useCallback((slug: string) => {
+    setCutsSlug(slug)
+    setActiveSlug(slug)
+  }, [])
+
+  const handleRunPending = useCallback(() => {
+    if (pendingRunnableSlugs.length === 0) return
+    void api.batch
+      .run({ slugs: pendingRunnableSlugs })
+      .then(refetch)
+      .catch((e: unknown) => setBanner(e instanceof Error ? e.message : String(e)))
+  }, [pendingRunnableSlugs, refetch])
+
   const toggleSelect = (slug: string, on: boolean, shiftKey = false) => {
     if (shiftKey && lastSelectedSlug) {
       const anchorIdx = visible.findIndex((w) => w.slug === lastSelectedSlug)
@@ -505,6 +569,8 @@ export default function App() {
     )
   }
 
+  const showCustomWindowControls = isTauriRuntime() && getBootstrap().os === "windows"
+
   return (
     <div className="h-screen flex flex-col relative">
       {dragActive && (
@@ -518,40 +584,61 @@ export default function App() {
         </div>
       )}
 
-      <BatchActionBar
-        selected={selected}
-        lockedSlugs={lockedSlugs}
-        onBeforeMutateWorkspaces={handleBeforeMutateWorkspace}
-        onCleared={() => { setSelected(new Set()); refetch() }}
-      />
-
-      <header className="sticky top-0 z-20 backdrop-blur-md bg-background/80 border-b border-border px-4 py-3 flex items-center gap-2.5 flex-shrink-0 flex-wrap">
-        <Logo className="size-7 rounded-md shadow-lg shadow-primary/20 shrink-0" />
-        <h1 className="text-base font-semibold tracking-tight mr-1">vsplit</h1>
-
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={() => void handleOpenFolder()}
-          title={workingRoot ?? "Open a folder containing video clips"}
+      <header
+        data-tauri-drag-region={showCustomWindowControls ? "" : undefined}
+        className={
+          "sticky top-0 z-30 backdrop-blur-md bg-background/80 border-b border-border flex items-center gap-2.5 flex-shrink-0 select-none " +
+          (showCustomWindowControls ? "pl-4 pr-0 h-12" : "px-4 py-3 flex-wrap")
+        }
+      >
+        <div
+          data-tauri-drag-region={showCustomWindowControls ? "" : undefined}
+          className="flex items-center gap-2.5 shrink-0"
         >
-          <FolderOpen className="h-3.5 w-3.5 mr-1.5" />
-          {workingRoot ? folderBasename(workingRoot) : "Open folder…"}
-        </Button>
+          <Logo className="size-7 rounded-md shadow-lg shadow-primary/20 shrink-0 pointer-events-none" />
+          <h1 className="text-base font-semibold tracking-tight mr-1 pointer-events-none">vsplit</h1>
+        </div>
 
-        {recentFolders.length > 1 && (
-          <Select value={workingRoot ?? ""} onValueChange={(v) => void handleOpenFolder(v)}>
-            <SelectTrigger className="h-8 w-40 text-xs">
-              <SelectValue placeholder="Recent…" />
-            </SelectTrigger>
-            <SelectContent>
-              {recentFolders.map((rf) => (
-                <SelectItem key={rf} value={rf} title={rf} className="text-xs">
-                  {folderBasename(rf)}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+        {recentFolders.length > 1 ? (
+          <div className="flex items-center gap-1.5">
+            <Select value={workingRoot ?? ""} onValueChange={(v) => void handleOpenFolder(v)}>
+              <SelectTrigger
+                className="h-8 w-44 text-xs"
+                title={workingRoot ?? "Switch recent video folder"}
+              >
+                <div className="flex items-center gap-1.5 truncate">
+                  <FolderOpen className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                  <SelectValue placeholder="Recent folder…" />
+                </div>
+              </SelectTrigger>
+              <SelectContent>
+                {recentFolders.map((rf) => (
+                  <SelectItem key={rf} value={rf} title={rf} className="text-xs">
+                    {folderBasename(rf)}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-8 px-2.5 text-xs"
+              onClick={() => void handleOpenFolder()}
+              title="Browse for another video folder"
+            >
+              Open…
+            </Button>
+          </div>
+        ) : (
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => void handleOpenFolder()}
+            title={workingRoot ?? "Open a folder containing video clips"}
+          >
+            <FolderOpen className="h-3.5 w-3.5 mr-1.5" />
+            {workingRoot ? folderBasename(workingRoot) : "Open folder…"}
+          </Button>
         )}
 
         {workingRoot && (
@@ -574,7 +661,12 @@ export default function App() {
           </div>
         )}
 
-        <div className="ml-auto flex items-center gap-1.5">
+        <div
+          data-tauri-drag-region={showCustomWindowControls ? "" : undefined}
+          className="flex-1 min-w-4 self-stretch"
+        />
+
+        <div className="flex items-center gap-1.5 shrink-0">
           {updateAvailable && (
             <Button
               size="sm"
@@ -647,7 +739,15 @@ export default function App() {
             <Settings className="h-4 w-4" />
           </Button>
         </div>
+        {showCustomWindowControls && <WindowControls />}
       </header>
+
+      <BatchActionBar
+        selected={selected}
+        lockedSlugs={lockedSlugs}
+        onBeforeMutateWorkspaces={handleBeforeMutateWorkspace}
+        onCleared={() => { setSelected(new Set()); refetch() }}
+      />
 
       {banner && (
         <div className="px-6 py-2 bg-muted/60 border-b border-border text-xs flex items-center justify-between">
@@ -658,77 +758,84 @@ export default function App() {
         </div>
       )}
 
-      <div className="flex-1 min-h-0 flex">
-        <div
-          ref={setListCol}
-          className={
-            "relative overflow-hidden " +
-            (previewSlug ? "w-[55%] min-w-[480px] border-r border-border" : "w-full")
-          }
-        >
-          <div className="absolute inset-0 overflow-y-auto">
-            <main className="max-w-6xl mx-auto p-6">
-              {!workingRoot ? (
-                <div className="py-16 text-center space-y-4">
-                  <div className="text-base font-medium">Choose a video folder to get started</div>
-                  <p className="text-sm text-muted-foreground">
-                    Pick a folder, drop a folder or video clip onto this window, or select a recent folder.
-                  </p>
-                  <div className="flex justify-center gap-2">
-                    <Button onClick={() => void handleOpenFolder()}>
-                      <FolderOpen className="h-4 w-4 mr-2" />
-                      Open folder…
-                    </Button>
-                    <Button variant="outline" onClick={() => setDoctorOpen(true)}>
-                      <Stethoscope className="h-4 w-4 mr-2" />
-                      Run Doctor
+      {!workingRoot ? (
+        <div className="flex-1 min-h-0 overflow-y-auto">
+          <main className="max-w-2xl mx-auto p-6">
+            <div className="py-20 text-center space-y-4">
+              <div className="text-base font-medium">Choose a video folder to get started</div>
+              <p className="text-sm text-muted-foreground">
+                Pick a folder, drop a folder or video clip onto this window, or select a recent folder.
+              </p>
+              <div className="flex justify-center gap-2">
+                <Button onClick={() => void handleOpenFolder()}>
+                  <FolderOpen className="h-4 w-4 mr-2" />
+                  Open folder…
+                </Button>
+                <Button variant="outline" onClick={() => setDoctorOpen(true)}>
+                  <Stethoscope className="h-4 w-4 mr-2" />
+                  Run Doctor
+                </Button>
+              </div>
+            </div>
+          </main>
+        </div>
+      ) : (
+        <div ref={splitContainerRef} className="flex-1 min-h-0 flex">
+          {/* Left pane: Full-height scannable workspace list */}
+          <div
+            ref={setListCol}
+            style={{ width: `${leftPanePct}%` }}
+            className="relative overflow-hidden min-w-[340px] max-w-[65%] border-r border-border bg-muted/5 shrink-0"
+          >
+            <div className="absolute inset-0 overflow-y-auto">
+              <main className="p-4 space-y-2">
+                <FilterBar value={filter} onChange={setFilter} workspaces={workspaces} />
+                {workspaces.length === 0 ? (
+                  <div className="text-muted-foreground text-sm py-12 text-center space-y-3">
+                    <div>No videos scanned in this folder yet.</div>
+                    <Button size="sm" disabled={scanning} onClick={() => void handleScan()}>
+                      <Radar className="h-3.5 w-3.5 mr-1.5" />
+                      {scanning ? "Scanning…" : "Scan folder for videos"}
                     </Button>
                   </div>
-                </div>
-              ) : (
-                <>
-                  <FilterBar value={filter} onChange={setFilter} workspaces={workspaces} />
-                  {workspaces.length === 0 ? (
-                    <div className="text-muted-foreground text-sm py-12 text-center space-y-3">
-                      <div>No videos scanned in this folder yet.</div>
-                      <Button size="sm" disabled={scanning} onClick={() => void handleScan()}>
-                        <Radar className="h-3.5 w-3.5 mr-1.5" />
-                        {scanning ? "Scanning…" : "Scan folder for videos"}
-                      </Button>
-                    </div>
-                  ) : visible.length === 0 ? (
-                    <div className="text-muted-foreground text-sm py-12 text-center">
-                      No videos match the current filter.
-                    </div>
-                  ) : (
-                    <div className="space-y-2">
-                      <div className="flex items-center justify-between gap-2 px-4 py-1">
-                        <label className="flex items-center gap-2 text-xs text-muted-foreground cursor-pointer select-none w-fit">
-                          <Checkbox
-                            checked={selectAllState}
-                            onCheckedChange={toggleSelectAll}
-                            aria-label="Select all visible videos"
-                          />
-                          <span>
-                            {visibleSelectedCount === 0
-                              ? `Select all (${visible.length})`
-                              : visibleSelectedCount === visible.length
-                              ? `Deselect all (${visible.length})`
-                              : `${visibleSelectedCount} of ${visible.length} selected`}
-                          </span>
-                        </label>
+                ) : visible.length === 0 ? (
+                  <div className="text-muted-foreground text-sm py-12 text-center">
+                    No videos match the current filter.
+                  </div>
+                ) : (
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2 px-2 py-1">
+                      <label className="flex items-center gap-2 text-xs text-muted-foreground cursor-pointer select-none w-fit">
+                        <Checkbox
+                          checked={selectAllState}
+                          onCheckedChange={toggleSelectAll}
+                          aria-label="Select all visible videos"
+                        />
+                        <span>
+                          {visibleSelectedCount === 0
+                            ? `Select all (${visible.length})`
+                            : visibleSelectedCount === visible.length
+                            ? `Deselect all (${visible.length})`
+                            : `${visibleSelectedCount} of ${visible.length} selected`}
+                        </span>
+                      </label>
+                      <div className="flex items-center gap-2">
+                        {activeWorkspace && (
+                          <button
+                            type="button"
+                            onClick={() => setActiveSlug(null)}
+                            className="text-xs text-primary hover:underline cursor-pointer"
+                          >
+                            Overview
+                          </button>
+                        )}
                         {pendingRunnableSlugs.length > 0 && (
                           <Button
                             size="sm"
                             variant="secondary"
                             className="h-7 px-2.5 text-xs"
                             disabled={anyRunning}
-                            onClick={() =>
-                              void api.batch
-                                .run({ slugs: pendingRunnableSlugs })
-                                .then(refetch)
-                                .catch((e: unknown) => setBanner(e instanceof Error ? e.message : String(e)))
-                            }
+                            onClick={handleRunPending}
                             title="Run all pending or failed videos up to review/completion"
                           >
                             <Play className="h-3 w-3 mr-1.5" />
@@ -736,70 +843,70 @@ export default function App() {
                           </Button>
                         )}
                       </div>
-                      {visible.map((ws) => (
-                        <WorkspaceRow
-                          key={ws.slug}
-                          ws={ws}
-                          selected={selected.has(ws.slug)}
-                          onSelectChange={toggleSelect}
-                          expanded={expanded === ws.slug}
-                          onToggle={toggleExpand}
-                          onOpenLog={(slug, stage) => setLogOpen({ slug, stage })}
-                          onOpenCuts={(slug) => setCutsSlug(slug)}
-                          onOpenPreview={(slug) => setPreviewSlug(slug)}
-                          onBeforeMutateWorkspace={handleBeforeMutateWorkspace}
-                          previewSlug={previewSlug}
-                        />
-                      ))}
                     </div>
-                  )}
-                </>
-              )}
-            </main>
-          </div>
-          {cutsSlug && (
-            <div className="absolute inset-0 z-40 bg-black/70" aria-hidden />
-          )}
-        </div>
-
-        {previewSlug && (
-          <div className="flex-1 min-w-0 flex flex-col bg-background pointer-events-auto">
-            <div className="flex items-center gap-2 px-4 py-2.5 border-b border-border flex-shrink-0">
-              <div className="text-sm font-medium truncate flex-1">{previewSlug}</div>
-              <Button
-                variant={followPlayback ? "secondary" : "ghost"}
-                size="sm"
-                className="h-7 px-2.5 text-xs"
-                onClick={() => setFollowPlayback((v) => !v)}
-                aria-pressed={followPlayback}
-                title="Automatically scroll the active scene into view as the video plays"
-              >
-                <LocateFixed className="h-3.5 w-3.5 mr-1.5" />
-                Follow
-              </Button>
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => api.workspaces.openPreview(previewSlug)
-                  .catch((e: unknown) => alert(`Failed to open external player: ${e instanceof Error ? e.message : e}`))}
-                title="Open video in external video player (configure in Settings → Desktop & Tools)"
-              >
-                Open externally ↗
-              </Button>
-              <Button variant="ghost" size="icon" onClick={() => setPreviewSlug(null)} title="Close preview">
-                <X className="h-4 w-4" />
-              </Button>
+                    {visible.map((ws) => (
+                      <WorkspaceRow
+                        key={ws.slug}
+                        ws={ws}
+                        selected={selected.has(ws.slug)}
+                        active={activeSlug === ws.slug}
+                        onSelectChange={toggleSelect}
+                        onActivate={(slug) => setActiveSlug(slug)}
+                        onOpenLog={(slug, stage) => setLogOpen({ slug, stage })}
+                        onOpenCuts={handleOpenCuts}
+                      />
+                    ))}
+                  </div>
+                )}
+              </main>
             </div>
-            <iframe
-              ref={previewIframeRef}
-              key={previewSlug}
-              src={api.workspaces.previewUrl(previewSlug)}
-              title={`${previewSlug} preview`}
-              className="flex-1 w-full border-0 bg-background"
-            />
+            {cutsSlug && (
+              <div className="absolute inset-0 z-40 bg-black/70" aria-hidden />
+            )}
           </div>
-        )}
-      </div>
+
+          {/* Draggable vertical resize handle */}
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Resize workspace list and inspector panes"
+            onMouseDown={(e) => {
+              e.preventDefault()
+              setIsResizing(true)
+            }}
+            onDoubleClick={() => setLeftPanePct(42)}
+            title="Drag to resize panes (double-click to reset)"
+            className={
+              "w-1.5 -ml-0.5 z-20 cursor-col-resize shrink-0 transition-colors " +
+              (isResizing ? "bg-primary/60" : "bg-transparent hover:bg-primary/40")
+            }
+          />
+
+          {/* Right pane: Always-on Workspace Inspector / Live Preview */}
+          <WorkspaceInspector
+            workingRoot={workingRoot}
+            workspaces={workspaces}
+            activeWorkspace={activeWorkspace}
+            pendingRunnableSlugs={pendingRunnableSlugs}
+            anyRunning={anyRunning}
+            scanning={scanning}
+            followPlayback={followPlayback}
+            isResizing={isResizing}
+            previewIframeRef={previewIframeRef}
+            onToggleFollow={() => setFollowPlayback((v) => !v)}
+            onCloseWorkspace={() => setActiveSlug(null)}
+            onOpenCuts={handleOpenCuts}
+            onOpenLog={(slug, stage) => setLogOpen({ slug, stage })}
+            onBeforeMutateWorkspace={handleBeforeMutateWorkspace}
+            onFilterStatus={(status) => setFilter((f) => ({ ...f, status }))}
+            onScan={() => void handleScan()}
+            onRunPending={handleRunPending}
+            onOpenRename={() => setRenameOpen(true)}
+            onOpenCollect={() => setCollectOpen(true)}
+            onError={(msg) => setBanner(msg)}
+          />
+        </div>
+      )}
 
       <LogDrawer
         slug={logOpen?.slug ?? null}

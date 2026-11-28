@@ -92,6 +92,12 @@ pub fn run() {
                 tracing::warn!(error = %err, "failed to sync Linux CLI shim on startup");
             }
             if let Some(main_window) = app.get_webview_window("main") {
+                // On Windows, hide the bright native titlebar and integrate window controls
+                // directly into the dark app header bar. Linux keeps native WM decorations.
+                #[cfg(windows)]
+                {
+                    let _ = main_window.set_decorations(false);
+                }
                 window_tracker_for_setup.restore_and_show(&main_window);
                 let main_window_for_events = main_window.clone();
                 let tracker_for_events = Arc::clone(&window_tracker_for_setup);
