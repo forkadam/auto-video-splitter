@@ -1,6 +1,7 @@
 import { useState } from "react"
 import { Button } from "@/components/ui/button"
 import { api } from "@/lib/api"
+import { ConfirmDialog } from "./ConfirmDialog"
 import { ResetStageDialog } from "./ResetStageDialog"
 
 export function BatchActionBar({
@@ -15,9 +16,11 @@ export function BatchActionBar({
   onCleared: () => void
 }) {
   const [resetOpen, setResetOpen] = useState(false)
+  const [cleanOpen, setCleanOpen] = useState(false)
   if (selected.size === 0) return null
   const slugs = Array.from(selected)
   const anyLocked = slugs.some((s) => lockedSlugs.has(s))
+  const countLabel = `${selected.size} video${selected.size === 1 ? "" : "s"}`
 
   return (
     <div className="sticky top-0 z-30 backdrop-blur-md bg-primary/15 border-b border-primary/30 px-6 py-2.5 flex items-center gap-2 shadow-lg shadow-primary/10">
@@ -41,12 +44,7 @@ export function BatchActionBar({
         size="sm"
         variant="destructive"
         disabled={anyLocked}
-        onClick={() => {
-          if (window.confirm(`Clean vsplit data for ${selected.size} video${selected.size === 1 ? "" : "s"}? (Source video files are never deleted.)`)) {
-            onBeforeMutateWorkspaces(slugs)
-            void api.batch.clean({ slugs }).then(onCleared)
-          }
-        }}
+        onClick={() => setCleanOpen(true)}
       >
         Clean
       </Button>
@@ -54,10 +52,22 @@ export function BatchActionBar({
       <ResetStageDialog
         open={resetOpen}
         onOpenChange={setResetOpen}
-        target={`${selected.size} video${selected.size === 1 ? "" : "s"}`}
+        target={countLabel}
         onConfirm={(stage) => {
           onBeforeMutateWorkspaces(slugs)
           void api.batch.reset({ slugs, from: stage }).then(onCleared)
+        }}
+      />
+      <ConfirmDialog
+        open={cleanOpen}
+        onOpenChange={setCleanOpen}
+        title={`Clean ${countLabel}?`}
+        description={`Remove all generated vsplit data (previews, cuts, outputs) for ${countLabel}. Source video files are never deleted.`}
+        confirmLabel="Clean"
+        destructive
+        onConfirm={() => {
+          onBeforeMutateWorkspaces(slugs)
+          void api.batch.clean({ slugs }).then(onCleared)
         }}
       />
     </div>

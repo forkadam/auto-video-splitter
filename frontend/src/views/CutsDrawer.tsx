@@ -10,6 +10,7 @@ import { api, ApiHttpError, type CutsBody } from "@/lib/api"
 import { cutsToSyncScenes, type PreviewSyncScene } from "@/lib/previewSync"
 import { TC_RE, parseTc, formatTc, snapPreceding } from "@/lib/timecode"
 import { cn } from "@/lib/utils"
+import { ConfirmDialog } from "./ConfirmDialog"
 
 type Props = {
   slug: string | null
@@ -51,6 +52,7 @@ export function CutsDrawer({
   const [saveConflictHash, setSaveConflictHash] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [keepOpenNonce, setKeepOpenNonce] = useState(0)
+  const [discardOpen, setDiscardOpen] = useState(false)
   const sceneRowRefs = useRef<Map<number, HTMLDivElement>>(new Map())
   const lastScrolledSceneRef = useRef<number | null>(null)
 
@@ -278,7 +280,10 @@ export function CutsDrawer({
     activeLoaded?.durationSeconds != null ? formatTc(activeLoaded.durationSeconds) : null
 
   const cancel = () => {
-    if (isDirty && !window.confirm("Discard unsaved changes?")) return
+    if (isDirty) {
+      setDiscardOpen(true)
+      return
+    }
     onClose()
   }
 
@@ -351,20 +356,22 @@ export function CutsDrawer({
   }
 
   return (
-    <Drawer
-      key={keepOpenNonce}
-      open={slug !== null}
-      shouldScaleBackground={false}
-      modal={false}
-      onOpenChange={(o) => {
-        if (o) return
-        if (isDirty && !window.confirm("Discard unsaved changes?")) {
-          setKeepOpenNonce((n) => n + 1)
-          return
-        }
-        onClose()
-      }}
-    >
+    <>
+      <Drawer
+        key={keepOpenNonce}
+        open={slug !== null}
+        shouldScaleBackground={false}
+        modal={false}
+        onOpenChange={(o) => {
+          if (o) return
+          if (isDirty) {
+            setKeepOpenNonce((n) => n + 1)
+            setDiscardOpen(true)
+            return
+          }
+          onClose()
+        }}
+      >
       <DrawerContent container={container ?? null}>
         <DrawerHeader>
           <DrawerTitle>{slug} · review cuts.json</DrawerTitle>
@@ -598,6 +605,17 @@ export function CutsDrawer({
           </Button>
         </DrawerFooter>
       </DrawerContent>
-    </Drawer>
+      </Drawer>
+      <ConfirmDialog
+        open={discardOpen}
+        onOpenChange={setDiscardOpen}
+        title="Discard unsaved changes?"
+        description="Your unsaved edits to decisions/cuts.json will be lost."
+        cancelLabel="Keep editing"
+        confirmLabel="Discard"
+        destructive
+        onConfirm={() => onClose()}
+      />
+    </>
   )
 }

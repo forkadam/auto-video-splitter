@@ -8,6 +8,7 @@ import {
 } from "@/components/ui/hover-card"
 import { api, type Workspace } from "@/lib/api"
 import { nextAction } from "@/lib/nextAction"
+import { ConfirmDialog } from "./ConfirmDialog"
 import { ResetStageDialog } from "./ResetStageDialog"
 
 const STAGES = ["probe", "detect", "preview", "review", "plan", "split", "verify"] as const
@@ -115,6 +116,7 @@ export function WorkspaceRow({
 }: Props) {
   const [detail, setDetail] = useState<Detail | null>(null)
   const [resetOpen, setResetOpen] = useState(false)
+  const [cleanOpen, setCleanOpen] = useState(false)
   const shiftHeldRef = useRef(false)
 
   useEffect(() => {
@@ -307,12 +309,7 @@ export function WorkspaceRow({
               variant="destructive"
               disabled={isLocked}
               title={isLocked ? "Video is currently locked" : undefined}
-              onClick={() => {
-                if (window.confirm(`Clean vsplit data for ${ws.slug}? (Source video file is never deleted.)`)) {
-                  onBeforeMutateWorkspace([ws.slug])
-                  void api.workspaces.clean(ws.slug)
-                }
-              }}
+              onClick={() => setCleanOpen(true)}
             >
               Clean
             </Button>
@@ -347,6 +344,18 @@ export function WorkspaceRow({
         onConfirm={(stage) => {
           onBeforeMutateWorkspace([ws.slug])
           void api.workspaces.reset(ws.slug, { from: stage })
+        }}
+      />
+      <ConfirmDialog
+        open={cleanOpen}
+        onOpenChange={setCleanOpen}
+        title={`Clean ${ws.slug}?`}
+        description="Remove all generated vsplit data (previews, cuts, outputs) for this video. The source video file is never deleted."
+        confirmLabel="Clean"
+        destructive
+        onConfirm={() => {
+          onBeforeMutateWorkspace([ws.slug])
+          void api.workspaces.clean(ws.slug)
         }}
       />
     </div>
