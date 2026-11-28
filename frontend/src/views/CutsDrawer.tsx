@@ -389,7 +389,7 @@ export function CutsDrawer({ slug, externalCutsEvent, onClose, container }: Prop
                   <img
                     src={api.workspaces.thumbUrl(slug, thumb)}
                     alt=""
-                    className="w-32 h-[4.5rem] rounded object-cover bg-muted ring-1 ring-border flex-shrink-0"
+                    className="w-32 h-[4.5rem] rounded object-contain bg-black/70 ring-1 ring-border flex-shrink-0"
                     loading="lazy"
                   />
                 ) : (
