@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::fs;
+use std::path::Path;
 
 use minijinja::{context, AutoEscape, Environment};
 use serde::Serialize;
@@ -7,6 +8,7 @@ use serde_json::json;
 
 use crate::atomic::atomic_write_text;
 use crate::keyframes::{load_keyframes, snap_preceding};
+use crate::manifest::load_manifest;
 use crate::process::run_command;
 use crate::schemas::cuts::format_tc;
 use crate::schemas::scenes::ScenesJson;
@@ -14,6 +16,7 @@ use crate::schemas::scenes::ScenesJson;
 use super::{StageContext, StageExecError, StageResult};
 
 const PREVIEW_TEMPLATE: &str = include_str!("../../templates/preview_index.html.j2");
+const PROXY_NAME: &str = "source-proxy.mp4";
 
 #[derive(Serialize)]
 struct SceneTemplateRow {
@@ -138,17 +141,16 @@ pub async fn run(ctx: &mut StageContext<'_>) -> Result<StageResult, StageExecErr
     }
 
     let proxy_height = ctx.config.preview.proxy_height.unwrap_or(0);
-    let proxy_name = "source-proxy.mp4";
     let mut has_proxy = false;
     if proxy_height > 0 {
         if ctx.cancel.is_cancelled() {
             return Err(StageExecError::Cancelled);
         }
-        let proxy_path = outdir.join(proxy_name);
+        let proxy_path = outdir.join(PROXY_NAME);
         let proxy_str = proxy_path.to_string_lossy().into_owned();
         let vf_proxy = format!("scale=-2:{proxy_height},format=yuv420p");
         ctx.logger.info(&format!(
-            "preview: generating H.264 proxy ({proxy_height}p) -> {proxy_name}"
+            "preview: generating H.264 proxy ({proxy_height}p) -> {PROXY_NAME}"
         ));
         run_command(
             ffmpeg,
@@ -180,25 +182,13 @@ pub async fn run(ctx: &mut StageContext<'_>) -> Result<StageResult, StageExecErr
         has_proxy = true;
     }
 
-    let duration_label = format_duration_label(ctx.manifest.metadata.duration_seconds);
-
-    let mut env = Environment::new();
-    env.set_auto_escape_callback(|_| AutoEscape::Html);
-    env.add_template("preview_index.html.j2", PREVIEW_TEMPLATE)
-        .map_err(|e| StageExecError::Message(format!("template compile error: {e}")))?;
-    let tmpl = env
-        .get_template("preview_index.html.j2")
-        .map_err(|e| StageExecError::Message(format!("template load error: {e}")))?;
-    let rendered = tmpl
-        .render(context! {
-            slug => &ctx.manifest.id,
-            source_rel => &ctx.manifest.source.relative_path,
-            scenes => &scenes_for_template,
-            has_proxy => has_proxy,
-            proxy_name => proxy_name,
-            duration_label => duration_label,
-        })
-        .map_err(|e| StageExecError::Message(format!("template render error: {e}")))?;
+    let rendered = render_preview_html(
+        &ctx.manifest.id,
+        &ctx.manifest.source.relative_path,
+        &scenes_for_template,
+        has_proxy,
+        ctx.manifest.metadata.duration_seconds,
+    )?;
 
     atomic_write_text(&outdir.join("index.html"), &rendered)?;
 
@@ -207,4 +197,91 @@ pub async fn run(ctx: &mut StageContext<'_>) -> Result<StageResult, StageExecErr
     artifacts.insert("images_generated".to_string(), json!(images_generated));
     artifacts.insert("proxy_generated".to_string(), json!(has_proxy));
     Ok(StageResult::done(artifacts))
+}
+
+fn render_preview_html(
+    slug: &str,
+    source_rel: &str,
+    scenes: &[SceneTemplateRow],
+    has_proxy: bool,
+    duration_seconds: Option<f64>,
+) -> Result<String, StageExecError> {
+    let duration_label = format_duration_label(duration_seconds);
+
+    let mut env = Environment::new();
+    env.set_auto_escape_callback(|_| AutoEscape::Html);
+    env.add_template("preview_index.html.j2", PREVIEW_TEMPLATE)
+        .map_err(|e| StageExecError::Message(format!("template compile error: {e}")))?;
+    let tmpl = env
+        .get_template("preview_index.html.j2")
+        .map_err(|e| StageExecError::Message(format!("template load error: {e}")))?;
+    tmpl.render(context! {
+        slug => slug,
+        source_rel => source_rel,
+        scenes => scenes,
+        has_proxy => has_proxy,
+        proxy_name => PROXY_NAME,
+        duration_label => duration_label,
+        duration_seconds => duration_seconds,
+    })
+    .map_err(|e| StageExecError::Message(format!("template render error: {e}")))
+}
+
+/// Re-render `preview/index.html` using the current embedded template and the workspace's
+/// persisted `manifest.json`, `detect/scenes.json`, `probe/keyframes.csv`, and thumbnails.
+/// This keeps previously generated workspaces up-to-date without re-running `preview`.
+pub fn render_preview_html_from_workspace(ws_dir: &Path) -> Result<String, StageExecError> {
+    let manifest = load_manifest(ws_dir)
+        .map_err(|e| StageExecError::Message(format!("failed to load manifest: {e}")))?;
+    let scenes_raw = fs::read_to_string(ws_dir.join("detect").join("scenes.json"))?;
+    let scenes_data: ScenesJson = serde_json::from_str(&scenes_raw)?;
+    let keyframes = load_keyframes(&ws_dir.join("probe").join("keyframes.csv"))?;
+
+    let preview_dir = ws_dir.join("preview");
+    let imgs_dir = preview_dir.join("images");
+    let mut all_images: Vec<String> = fs::read_dir(&imgs_dir)
+        .ok()
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .collect();
+    all_images.sort();
+
+    let mut scenes_for_template = Vec::with_capacity(scenes_data.scenes.len());
+    for scene in &scenes_data.scenes {
+        let duration = scene.end_time - scene.start_time;
+        let actual_start = snap_preceding(scene.start_time, &keyframes);
+        let drift = scene.start_time - actual_start;
+        let prefix = format!("scene-{:03}-", scene.id);
+        let images: Vec<String> = all_images
+            .iter()
+            .filter(|name| name.starts_with(&prefix))
+            .cloned()
+            .collect();
+        scenes_for_template.push(SceneTemplateRow {
+            id: scene.id,
+            id_padded: format!("{:03}", scene.id),
+            start_tc: format_tc(scene.start_time),
+            end_tc: format_tc(scene.end_time),
+            start_seconds: scene.start_time,
+            actual_start_tc: format_tc(actual_start),
+            actual_start_seconds: actual_start,
+            end_seconds: scene.end_time,
+            drift_seconds: drift,
+            drift_str: format!("{drift:.2}"),
+            duration,
+            duration_str: format!("{duration:.2}"),
+            images,
+        });
+    }
+
+    let has_proxy = preview_dir.join(PROXY_NAME).is_file();
+    render_preview_html(
+        &manifest.id,
+        &manifest.source.relative_path,
+        &scenes_for_template,
+        has_proxy,
+        manifest.metadata.duration_seconds,
+    )
 }

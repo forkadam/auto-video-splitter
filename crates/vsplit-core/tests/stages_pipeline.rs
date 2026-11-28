@@ -67,7 +67,14 @@ async fn full_seven_stage_pipeline_with_merge_guard_and_verify_invariants() {
     let html = fs::read_to_string(ws.join("preview/index.html")).unwrap();
     assert!(html.contains("id=\"scene-001\""));
     assert!(html.contains("source-proxy.mp4"));
+    assert!(html.contains("timeline-track"));
     assert!(ws.join("preview/source-proxy.mp4").is_file());
+
+    // Live workspace re-render matches the interactive preview template
+    let rerendered = vsplit_core::stages::preview::render_preview_html_from_workspace(&ws).unwrap();
+    assert!(rerendered.contains("data-vsplit-preview=\"2\""));
+    assert!(rerendered.contains("id=\"scene-001\""));
+    assert!(rerendered.contains("source-proxy.mp4"));
 
     // Edit cuts: set merge_with_next=true on scene 1, drop scene 2 (keep=false), keep scene 3.
     // Merge gap guard MUST NOT bridge scene 1 and scene 3 across dropped scene 2!

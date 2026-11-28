@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-vsplit-preview="2" data-duration="{{ duration_seconds if duration_seconds is not none else '' }}">
 <head>
 <meta charset="utf-8">
 <title>{{ slug }} — vsplit preview</title>
@@ -17,54 +17,120 @@
          display: flex; flex-direction: column; }
   .player-dock { flex: 0 0 auto; background: #111; border-bottom: 1px solid #2a2a2a;
                  padding: 10px 14px 8px; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45); z-index: 10; }
-  .header-row { display: flex; align-items: baseline; justify-content: space-between; gap: 12px;
+  .header-row { display: flex; align-items: center; justify-content: space-between; gap: 12px;
                 margin-bottom: 8px; flex-wrap: wrap; }
-  h1 { font-size: 1rem; margin: 0; font-weight: 600; }
-  .meta { color: #888; font-size: 0.8rem; }
-  video { display: block; width: 100%; max-height: 42vh; background: #000;
+  .header-left { display: flex; align-items: baseline; gap: 10px; min-width: 0; flex-wrap: wrap; }
+  h1 { font-size: 0.95rem; margin: 0; font-weight: 600; }
+  .meta { color: #888; font-size: 0.78rem; }
+  .standalone-follow { display: inline-flex; align-items: center; gap: 6px; font-size: 0.75rem;
+                       color: #aaa; cursor: pointer; user-select: none; }
+  .standalone-follow input { accent-color: #60a5fa; cursor: pointer; margin: 0; }
+  body.embedded .standalone-follow { display: none; }
+  video { display: block; width: 100%; max-height: 40vh; background: #000;
           border-radius: 6px; object-fit: contain; }
-  .source-note { font-size: 0.75rem; color: #777; margin: 6px 0 0;
+
+  /* Interactive mini timeline bar */
+  .timeline-section { margin-top: 8px; user-select: none; }
+  .timeline-track { position: relative; height: 22px; background: #1b1b1e; border: 1px solid #2e2e34;
+                    border-radius: 5px; overflow: hidden; cursor: pointer; touch-action: none; }
+  .timeline-segments { position: absolute; inset: 0; }
+  .timeline-seg { position: absolute; top: 0; bottom: 0; background: rgba(96, 165, 250, 0.32);
+                  border-right: 1px solid rgba(17, 17, 17, 0.85); transition: background-color 0.12s ease, opacity 0.12s ease; }
+  .timeline-seg.kept { background: rgba(16, 185, 129, 0.52); }
+  .timeline-seg.kept:hover { background: rgba(16, 185, 129, 0.72); }
+  .timeline-seg.dropped { background: rgba(113, 113, 122, 0.25); }
+  .timeline-seg.dropped:hover { background: rgba(113, 113, 122, 0.42); }
+  .timeline-seg.merged-right { border-right: none; }
+  .timeline-seg.active { box-shadow: inset 0 0 0 1.5px #60a5fa; z-index: 2; }
+  .timeline-seg.kept.active { background: rgba(16, 185, 129, 0.78); }
+  .timeline-playhead { position: absolute; top: 0; bottom: 0; width: 2px; background: #f8fafc;
+                       box-shadow: 0 0 6px rgba(96, 165, 250, 0.9); pointer-events: none; z-index: 4;
+                       transform: translateX(-1px); left: 0%; }
+  .timeline-hover-line { position: absolute; top: 0; bottom: 0; width: 1px; background: rgba(255, 255, 255, 0.35);
+                         pointer-events: none; z-index: 3; display: none; }
+  .timeline-footer { display: flex; align-items: center; justify-content: space-between; gap: 10px;
+                     margin-top: 5px; font-size: 0.72rem; color: #888; flex-wrap: wrap; }
+  .timeline-time { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+                   font-variant-numeric: tabular-nums; color: #bbb; }
+  .timeline-hover-info { color: #93c5fd; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+                         font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis;
+                         white-space: nowrap; max-width: 55%; }
+  .timeline-legend { display: inline-flex; align-items: center; gap: 10px; }
+  .legend-item { display: inline-flex; align-items: center; gap: 4px; }
+  .legend-dot { width: 8px; height: 8px; border-radius: 2px; display: inline-block; }
+  .legend-dot.kept { background: rgba(16, 185, 129, 0.75); }
+  .legend-dot.dropped { background: rgba(113, 113, 122, 0.45); }
+
+  .source-note { font-size: 0.72rem; color: #666; margin: 5px 0 0;
                  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
-  .source-note a { color: #999; }
+  .source-note a { color: #888; }
   .scenes-list { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 12px 14px 16px; }
   .scene { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 4px;
            border: 1px solid #2e2e2e; border-radius: 6px; padding: 8px; margin-bottom: 12px;
-           background: #161616; transition: border-color 0.15s ease, background-color 0.15s ease; }
+           background: #161616; transition: border-color 0.15s ease, background-color 0.15s ease, opacity 0.15s ease; }
+  .scene.dropped { opacity: 0.58; }
+  .scene.dropped:hover, .scene.dropped.active { opacity: 1; }
   .scene.active { border-color: #60a5fa; background: #18202c; }
   .scene-header { grid-column: 1 / -1; display: flex; justify-content: space-between; align-items: center;
-                  gap: 8px; font-size: 0.82rem; cursor: pointer; padding: 2px 0 4px; }
+                  gap: 8px; font-size: 0.82rem; cursor: pointer; padding: 2px 0 4px; flex-wrap: wrap; }
+  .scene-header-left { display: inline-flex; align-items: center; gap: 6px; }
   .scene-header:hover .pill { background: #444; }
   .scene img { width: 100%; height: auto; display: block; border-radius: 3px; cursor: pointer; }
   .pill { padding: 2px 8px; border-radius: 6px; background: #2d2d2d; font-variant-numeric: tabular-nums; }
+  .status-badge { display: none; font-size: 0.68rem; font-weight: 600; padding: 1px 6px; border-radius: 9999px;
+                  letter-spacing: 0.02em; text-transform: uppercase; }
+  .scene.kept .status-badge { display: inline-block; background: rgba(16, 185, 129, 0.2); color: #34d399; }
+  .scene.dropped .status-badge { display: inline-block; background: rgba(113, 113, 122, 0.22); color: #a1a1aa; }
   .seek-hint { color: #666; font-size: 0.72rem; }
 </style>
 </head>
 <body>
 <div class="player-dock">
   <div class="header-row">
-    <h1>{{ slug }}</h1>
-    <div class="meta">
-      {{ scenes|length }} scenes{% if duration_label %} · {{ duration_label }}{% endif %}
+    <div class="header-left">
+      <h1>{{ slug }}</h1>
+      <div class="meta">
+        {{ scenes|length }} scenes{% if duration_label %} · {{ duration_label }}{% endif %}
+      </div>
     </div>
+    <label class="standalone-follow" title="Automatically scroll the active scene into view during playback">
+      <input type="checkbox" id="standalone-follow-checkbox" checked>
+      Follow playback
+    </label>
   </div>
   {% if has_proxy %}
   <video id="preview-video" controls preload="metadata" src="{{ proxy_name }}"></video>
   {% else %}
   <video id="preview-video" controls preload="metadata" src="../../../{{ source_rel }}"></video>
   {% endif %}
+  <div class="timeline-section" id="timeline-section">
+    <div class="timeline-track" id="timeline-track" role="slider" aria-label="Video scene timeline" tabindex="0">
+      <div class="timeline-segments" id="timeline-segments"></div>
+      <div class="timeline-hover-line" id="timeline-hover-line"></div>
+      <div class="timeline-playhead" id="timeline-playhead"></div>
+    </div>
+    <div class="timeline-footer">
+      <span class="timeline-time" id="timeline-time">00:00:00.000 / 00:00:00.000</span>
+      <span class="timeline-hover-info" id="timeline-hover-info"></span>
+      <span class="timeline-legend" id="timeline-legend"></span>
+    </div>
+  </div>
   <p class="source-note">
     <span>
       Source: <a href="../../../{{ source_rel }}">{{ source_rel }}</a>
       {% if has_proxy %}(proxy above; original linked for external player){% endif %}
     </span>
-    {% if scenes|length > 0 %}<span class="seek-hint">Click any scene to jump</span>{% endif %}
+    {% if scenes|length > 0 %}<span class="seek-hint">Click any scene or scrub timeline to jump</span>{% endif %}
   </p>
 </div>
-<main class="scenes-list">
+<main class="scenes-list" id="scenes-list">
 {% for scene in scenes %}
-<section class="scene" id="scene-{{ scene.id_padded }}" data-start="{{ scene.start_seconds }}" data-end="{{ scene.end_seconds }}">
+<section class="scene" id="scene-{{ scene.id_padded }}" data-id="{{ scene.id }}" data-start="{{ scene.start_seconds }}" data-end="{{ scene.end_seconds }}">
   <div class="scene-header" title="Jump video to {{ scene.start_tc }}">
-    <span class="pill">#{{ scene.id_padded }}</span>
+    <span class="scene-header-left">
+      <span class="pill">#{{ scene.id_padded }}</span>
+      <span class="status-badge"></span>
+    </span>
     <span>
       <strong>{{ scene.start_tc }} – {{ scene.end_tc }}</strong>
       ({{ scene.duration_str }}s)
@@ -85,41 +151,313 @@
 </main>
 <script>
 (() => {
-  const video = document.getElementById("preview-video");
-  const scenes = Array.from(document.querySelectorAll("section.scene"));
-  if (!video || scenes.length === 0) return;
+  const isEmbedded = window.self !== window.top;
+  if (isEmbedded) document.body.classList.add("embedded");
 
-  for (const el of scenes) {
+  const video = document.getElementById("preview-video");
+  const track = document.getElementById("timeline-track");
+  const segsEl = document.getElementById("timeline-segments");
+  const playheadEl = document.getElementById("timeline-playhead");
+  const hoverLineEl = document.getElementById("timeline-hover-line");
+  const timeEl = document.getElementById("timeline-time");
+  const hoverInfoEl = document.getElementById("timeline-hover-info");
+  const legendEl = document.getElementById("timeline-legend");
+  const standaloneFollowCb = document.getElementById("standalone-follow-checkbox");
+  const sceneEls = Array.from(document.querySelectorAll("section.scene"));
+  if (!video) return;
+
+  const sceneElById = new Map();
+  const baseScenes = [];
+  for (const el of sceneEls) {
+    const id = parseInt(el.dataset.id || "0", 10);
     const start = parseFloat(el.dataset.start || "0");
-    if (!Number.isFinite(start)) continue;
+    const end = parseFloat(el.dataset.end || "0");
+    if (!Number.isFinite(id) || !Number.isFinite(start) || !Number.isFinite(end)) continue;
+    sceneElById.set(id, el);
+    baseScenes.push({ id, start, end, keep: null, merge_with_next: false, label: null });
     el.addEventListener("click", () => {
-      video.currentTime = start;
-      if (video.paused) {
-        video.play().catch(() => {});
-      }
+      seekVideo(start, true, "preview-scene-click");
     });
   }
 
-  let activeEl = null;
-  const syncActive = () => {
-    const t = video.currentTime;
-    let next = null;
-    for (const el of scenes) {
-      const start = parseFloat(el.dataset.start || "0");
-      const end = parseFloat(el.dataset.end || "0");
-      if (t >= start - 0.05 && t < end) {
-        next = el;
-        break;
-      }
+  let activeScenes = baseScenes.slice();
+  let hasCutsState = false;
+  let autoScroll = true;
+  let activeSceneId = null;
+  let lastPostedTime = 0;
+  let dragging = false;
+  let pendingSeek = null;
+
+  const initialDurationAttr = parseFloat(document.documentElement.dataset.duration || "");
+  let knownDuration = Number.isFinite(initialDurationAttr) && initialDurationAttr > 0
+    ? initialDurationAttr
+    : (baseScenes.length ? Math.max(...baseScenes.map((s) => s.end)) : 0);
+
+  const getDuration = () => {
+    if (Number.isFinite(video.duration) && video.duration > 0) return video.duration;
+    if (activeScenes.length > 0) {
+      const maxEnd = Math.max(...activeScenes.map((s) => s.end));
+      if (maxEnd > knownDuration) return maxEnd;
     }
-    if (next !== activeEl) {
-      if (activeEl) activeEl.classList.remove("active");
-      if (next) next.classList.add("active");
-      activeEl = next;
+    return knownDuration;
+  };
+
+  const formatTc = (sec) => {
+    if (!Number.isFinite(sec) || sec < 0) sec = 0;
+    const totalMs = Math.round(sec * 1000);
+    const ms = totalMs % 1000;
+    const totalS = Math.floor(totalMs / 1000);
+    const s = totalS % 60;
+    const totalM = Math.floor(totalS / 60);
+    const m = totalM % 60;
+    const h = Math.floor(totalM / 60);
+    return (
+      String(h).padStart(2, "0") + ":" +
+      String(m).padStart(2, "0") + ":" +
+      String(s).padStart(2, "0") + "." +
+      String(ms).padStart(3, "0")
+    );
+  };
+
+  const findSceneAt = (t) => {
+    for (const s of activeScenes) {
+      if (t >= s.start - 0.05 && t < s.end) return s;
+    }
+    return null;
+  };
+
+  const postToParent = (msg) => {
+    if (!isEmbedded) return;
+    try {
+      window.parent.postMessage(msg, "*");
+    } catch {
+      // ignore
     }
   };
-  video.addEventListener("timeupdate", syncActive);
-  video.addEventListener("seeked", syncActive);
+
+  const renderTimeline = () => {
+    const dur = getDuration();
+    segsEl.textContent = "";
+    if (dur <= 0 || activeScenes.length === 0) {
+      legendEl.textContent = "";
+      return;
+    }
+
+    let keptCount = 0;
+    let droppedCount = 0;
+    for (let i = 0; i < activeScenes.length; i++) {
+      const s = activeScenes[i];
+      if (s.end <= s.start) continue;
+      const leftPct = Math.max(0, Math.min(100, (s.start / dur) * 100));
+      const widthPct = Math.max(0.3, Math.min(100 - leftPct, ((s.end - s.start) / dur) * 100));
+      const div = document.createElement("div");
+      div.className = "timeline-seg";
+      div.dataset.id = String(s.id);
+      if (s.keep === true) {
+        div.classList.add("kept");
+        keptCount++;
+        const next = activeScenes[i + 1];
+        if (s.merge_with_next && next && next.keep === true && next.id === s.id + 1) {
+          div.classList.add("merged-right");
+        }
+      } else if (s.keep === false) {
+        div.classList.add("dropped");
+        droppedCount++;
+      }
+      if (s.id === activeSceneId) div.classList.add("active");
+      div.style.left = leftPct + "%";
+      div.style.width = widthPct + "%";
+      segsEl.appendChild(div);
+    }
+
+    if (hasCutsState) {
+      legendEl.innerHTML =
+        `<span class="legend-item"><span class="legend-dot kept"></span>Kept (${keptCount})</span>` +
+        `<span class="legend-item"><span class="legend-dot dropped"></span>Dropped (${droppedCount})</span>`;
+    } else {
+      legendEl.textContent = `${activeScenes.length} scenes`;
+    }
+  };
+
+  const applyCutsToCards = () => {
+    const byId = new Map();
+    for (const s of activeScenes) byId.set(s.id, s);
+    for (const [id, el] of sceneElById.entries()) {
+      const s = byId.get(id);
+      const badge = el.querySelector(".status-badge");
+      el.classList.remove("kept", "dropped");
+      if (hasCutsState && s && typeof s.keep === "boolean") {
+        el.classList.add(s.keep ? "kept" : "dropped");
+        if (badge) badge.textContent = s.keep ? "kept" : "dropped";
+      } else if (badge) {
+        badge.textContent = "";
+      }
+    }
+  };
+
+  const updatePlayheadAndActive = (reason, forcePost) => {
+    const dur = getDuration();
+    const t = video.currentTime || 0;
+    const pct = dur > 0 ? Math.max(0, Math.min(100, (t / dur) * 100)) : 0;
+    playheadEl.style.left = pct + "%";
+    timeEl.textContent = `${formatTc(t)} / ${formatTc(dur)}`;
+
+    const found = findSceneAt(t);
+    const nextId = found ? found.id : null;
+    const changed = nextId !== activeSceneId;
+
+    if (changed) {
+      if (activeSceneId !== null) {
+        const prevCard = sceneElById.get(activeSceneId);
+        if (prevCard) prevCard.classList.remove("active");
+        const prevSeg = segsEl.querySelector(`.timeline-seg[data-id="${activeSceneId}"]`);
+        if (prevSeg) prevSeg.classList.remove("active");
+      }
+      if (nextId !== null) {
+        const nextCard = sceneElById.get(nextId);
+        if (nextCard) {
+          nextCard.classList.add("active");
+          if (autoScroll && reason !== "preview-scene-click" && (!video.paused || reason === "parent-seek" || reason === "timeline")) {
+            nextCard.scrollIntoView({ behavior: "smooth", block: "nearest" });
+          }
+        }
+        const nextSeg = segsEl.querySelector(`.timeline-seg[data-id="${nextId}"]`);
+        if (nextSeg) nextSeg.classList.add("active");
+      }
+      activeSceneId = nextId;
+    } else if (nextId !== null && reason === "parent-seek" && autoScroll) {
+      const card = sceneElById.get(nextId);
+      if (card) card.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+
+    const now = performance.now();
+    if (forcePost || changed || now - lastPostedTime >= 100) {
+      lastPostedTime = now;
+      postToParent({
+        type: "vsplit:time",
+        currentTime: t,
+        duration: dur > 0 ? dur : null,
+        activeSceneId,
+        paused: video.paused,
+        reason,
+      });
+    }
+  };
+
+  const seekVideo = (time, shouldPlay, reason) => {
+    if (video.readyState < 1) {
+      pendingSeek = { time, shouldPlay, reason };
+      try { video.load(); } catch { /* ignore */ }
+      return;
+    }
+    const dur = getDuration();
+    const clamped = dur > 0 ? Math.max(0, Math.min(dur, time)) : Math.max(0, time);
+    video.currentTime = clamped;
+    if (shouldPlay && video.paused) {
+      video.play().catch(() => {});
+    }
+    updatePlayheadAndActive(reason, true);
+  };
+
+  const timeFromPointerEvent = (ev) => {
+    const rect = track.getBoundingClientRect();
+    const dur = getDuration();
+    if (rect.width <= 0 || dur <= 0) return null;
+    const ratio = Math.max(0, Math.min(1, (ev.clientX - rect.left) / rect.width));
+    return { ratio, time: ratio * dur };
+  };
+
+  track.addEventListener("pointerdown", (ev) => {
+    const info = timeFromPointerEvent(ev);
+    if (!info) return;
+    dragging = true;
+    track.setPointerCapture(ev.pointerId);
+    seekVideo(info.time, false, "timeline");
+  });
+
+  track.addEventListener("pointermove", (ev) => {
+    const info = timeFromPointerEvent(ev);
+    if (!info) return;
+    hoverLineEl.style.display = "block";
+    hoverLineEl.style.left = (info.ratio * 100) + "%";
+    const hovered = findSceneAt(info.time);
+    if (hovered) {
+      const stateText = hovered.keep === true ? " · kept" : hovered.keep === false ? " · dropped" : "";
+      const labelText = hovered.label ? ` · ${hovered.label}` : "";
+      hoverInfoEl.textContent = `#${String(hovered.id).padStart(3, "0")} · ${formatTc(info.time)}${stateText}${labelText}`;
+    } else {
+      hoverInfoEl.textContent = formatTc(info.time);
+    }
+    if (dragging) {
+      seekVideo(info.time, false, "timeline");
+    }
+  });
+
+  const endDrag = () => { dragging = false; };
+  track.addEventListener("pointerup", endDrag);
+  track.addEventListener("pointercancel", endDrag);
+  track.addEventListener("pointerleave", () => {
+    if (!dragging) {
+      hoverLineEl.style.display = "none";
+      hoverInfoEl.textContent = "";
+    }
+  });
+
+  if (standaloneFollowCb) {
+    standaloneFollowCb.addEventListener("change", () => {
+      autoScroll = standaloneFollowCb.checked;
+    });
+  }
+
+  video.addEventListener("loadedmetadata", () => {
+    if (Number.isFinite(video.duration) && video.duration > 0) {
+      knownDuration = video.duration;
+    }
+    renderTimeline();
+    if (pendingSeek) {
+      const ps = pendingSeek;
+      pendingSeek = null;
+      seekVideo(ps.time, ps.shouldPlay, ps.reason);
+    } else {
+      updatePlayheadAndActive("metadata", true);
+    }
+    postToParent({ type: "vsplit:ready", duration: getDuration() || null, currentTime: video.currentTime || 0 });
+  });
+  video.addEventListener("timeupdate", () => updatePlayheadAndActive("timeupdate", false));
+  video.addEventListener("seeked", () => updatePlayheadAndActive("seeked", true));
+  video.addEventListener("play", () => updatePlayheadAndActive("play", true));
+  video.addEventListener("pause", () => updatePlayheadAndActive("pause", true));
+
+  window.addEventListener("message", (ev) => {
+    if (isEmbedded && ev.source !== window.parent) return;
+    const data = ev.data;
+    if (!data || typeof data !== "object") return;
+
+    if (data.type === "vsplit:seek" && typeof data.time === "number" && Number.isFinite(data.time)) {
+      seekVideo(data.time, Boolean(data.play), "parent-seek");
+    } else if (data.type === "vsplit:autoScroll" && typeof data.enabled === "boolean") {
+      autoScroll = data.enabled;
+    } else if (data.type === "vsplit:cuts" && Array.isArray(data.scenes)) {
+      activeScenes = data.scenes
+        .filter((s) => s && typeof s.id === "number" && typeof s.start === "number" && typeof s.end === "number" && s.end > s.start)
+        .map((s) => ({
+          id: s.id,
+          start: s.start,
+          end: s.end,
+          keep: typeof s.keep === "boolean" ? s.keep : null,
+          merge_with_next: Boolean(s.merge_with_next),
+          label: typeof s.label === "string" ? s.label : null,
+        }));
+      hasCutsState = true;
+      applyCutsToCards();
+      renderTimeline();
+      updatePlayheadAndActive("cuts", false);
+    }
+  });
+
+  renderTimeline();
+  updatePlayheadAndActive("init", false);
+  postToParent({ type: "vsplit:ready", duration: getDuration() || null, currentTime: video.currentTime || 0 });
 })();
 </script>
 </body>

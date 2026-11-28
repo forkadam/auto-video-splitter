@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { Play } from "lucide-react"
 import {
   Drawer, DrawerContent, DrawerHeader, DrawerTitle, DrawerFooter,
 } from "@/components/ui/drawer"
@@ -6,13 +7,21 @@ import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Input } from "@/components/ui/input"
 import { api, ApiHttpError, type CutsBody } from "@/lib/api"
+import { cutsToSyncScenes, type PreviewSyncScene } from "@/lib/previewSync"
 import { TC_RE, parseTc, formatTc, snapPreceding } from "@/lib/timecode"
+import { cn } from "@/lib/utils"
 
 type Props = {
   slug: string | null
   externalCutsEvent: { slug: string; hash: string } | null
   onClose: () => void
   container?: HTMLElement | null
+  activeSceneId?: number | null
+  playbackPaused?: boolean
+  playbackReason?: string | null
+  followPlayback?: boolean
+  onSeekPreview?: (slug: string, timeSeconds: number) => void
+  onDraftScenesChange?: (slug: string, scenes: PreviewSyncScene[] | null) => void
 }
 
 type Loaded = {
@@ -24,16 +33,61 @@ type Loaded = {
   durationSeconds: number | null
 }
 
-export function CutsDrawer({ slug, externalCutsEvent, onClose, container }: Props) {
+export function CutsDrawer({
+  slug,
+  externalCutsEvent,
+  onClose,
+  container,
+  activeSceneId = null,
+  playbackPaused = true,
+  playbackReason = null,
+  followPlayback = true,
+  onSeekPreview,
+  onDraftScenesChange,
+}: Props) {
   const [loaded, setLoaded] = useState<(Loaded & { slug: string }) | null>(null)
   const [draft, setDraft] = useState<CutsBody | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [saveConflictHash, setSaveConflictHash] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [keepOpenNonce, setKeepOpenNonce] = useState(0)
+  const sceneRowRefs = useRef<Map<number, HTMLDivElement>>(new Map())
+  const lastScrolledSceneRef = useRef<number | null>(null)
 
   const activeLoaded = slug && loaded?.slug === slug ? loaded : null
   const activeDraft = slug && loaded?.slug === slug ? draft : null
+
+  // Push live draft scenes to parent so the preview mini timeline reflects edits immediately.
+  useEffect(() => {
+    if (!onDraftScenesChange || !slug) return
+    if (!activeDraft) return
+    onDraftScenesChange(slug, cutsToSyncScenes(activeDraft))
+    return () => {
+      onDraftScenesChange(slug, null)
+    }
+  }, [slug, activeDraft, onDraftScenesChange])
+
+  // Auto-scroll active scene row into view when Follow playback is enabled.
+  useEffect(() => {
+    if (!slug || !followPlayback || activeSceneId === null) {
+      if (activeSceneId === null) lastScrolledSceneRef.current = null
+      return
+    }
+    const shouldFollowReason =
+      !playbackPaused ||
+      playbackReason === "preview-scene-click" ||
+      playbackReason === "timeline" ||
+      playbackReason === "seeked"
+    if (!shouldFollowReason) return
+    if (lastScrolledSceneRef.current === activeSceneId && playbackReason !== "preview-scene-click") {
+      return
+    }
+    const row = sceneRowRefs.current.get(activeSceneId)
+    if (row) {
+      row.scrollIntoView({ behavior: "smooth", block: "nearest" })
+      lastScrolledSceneRef.current = activeSceneId
+    }
+  }, [slug, activeSceneId, followPlayback, playbackPaused, playbackReason])
 
   const fetchFromServer = useCallback(async (targetSlug: string) => {
     const r = await api.workspaces.cuts.get(targetSlug)
@@ -383,21 +437,75 @@ export function CutsDrawer({ slug, externalCutsEvent, onClose, container }: Prop
               : null
             const drift = snapped !== null ? parseTc(s.start) - snapped : null
             const err = sceneErrors[s.id]
+            const isPlayingScene = activeSceneId === s.id
+            const canSeek = !!onSeekPreview && startOk
+            const handleJumpToScene = () => {
+              if (!canSeek) return
+              onSeekPreview(slug, parseTc(s.start))
+            }
             return (
-              <div key={s.id} className="flex gap-3 p-2 rounded-md border border-border bg-card">
-                {thumb ? (
-                  <img
-                    src={api.workspaces.thumbUrl(slug, thumb)}
-                    alt=""
-                    className="w-32 h-[4.5rem] rounded object-contain bg-black/70 ring-1 ring-border flex-shrink-0"
-                    loading="lazy"
-                  />
-                ) : (
-                  <div className="w-32 h-[4.5rem] rounded bg-muted ring-1 ring-border flex-shrink-0" />
+              <div
+                key={s.id}
+                ref={(el) => {
+                  if (el) sceneRowRefs.current.set(s.id, el)
+                  else sceneRowRefs.current.delete(s.id)
+                }}
+                className={cn(
+                  "flex gap-3 p-2 rounded-md border bg-card transition-colors",
+                  isPlayingScene
+                    ? "border-blue-400/70 bg-blue-500/10 ring-1 ring-blue-400/25"
+                    : "border-border",
                 )}
+              >
+                <button
+                  type="button"
+                  onClick={handleJumpToScene}
+                  disabled={!canSeek}
+                  title={canSeek ? `Jump preview video to ${s.start}` : undefined}
+                  className={cn(
+                    "group relative w-32 h-[4.5rem] rounded overflow-hidden bg-black/70 ring-1 ring-border flex-shrink-0 p-0 border-0",
+                    canSeek && "cursor-pointer hover:ring-blue-400/70",
+                  )}
+                >
+                  {thumb ? (
+                    <img
+                      src={api.workspaces.thumbUrl(slug, thumb)}
+                      alt=""
+                      className="w-full h-full object-contain"
+                      loading="lazy"
+                    />
+                  ) : (
+                    <div className="w-full h-full bg-muted" />
+                  )}
+                  {canSeek && (
+                    <span className="absolute inset-0 flex items-center justify-center bg-black/0 group-hover:bg-black/35 transition-colors">
+                      <span className="opacity-0 group-hover:opacity-100 transition-opacity rounded-full bg-black/75 p-1.5 text-white shadow">
+                        <Play className="h-3.5 w-3.5 fill-current" />
+                      </span>
+                    </span>
+                  )}
+                </button>
                 <div className="flex-1 min-w-0">
                   <div className="flex items-center gap-2 font-mono text-xs text-muted-foreground">
-                    <span className="shrink-0">#{s.id.toString().padStart(3, "0")}</span>
+                    {canSeek && (
+                      <button
+                        type="button"
+                        onClick={handleJumpToScene}
+                        title={`Play scene #${s.id.toString().padStart(3, "0")} in preview`}
+                        aria-label={`Play scene ${s.id} in preview`}
+                        className={cn(
+                          "shrink-0 inline-flex items-center justify-center h-5 w-5 rounded transition-colors",
+                          isPlayingScene
+                            ? "bg-blue-500/25 text-blue-300"
+                            : "text-muted-foreground hover:text-foreground hover:bg-accent",
+                        )}
+                      >
+                        <Play className="h-3 w-3 fill-current" />
+                      </button>
+                    )}
+                    <span className={cn("shrink-0", isPlayingScene && "text-blue-300 font-semibold")}>
+                      #{s.id.toString().padStart(3, "0")}
+                    </span>
                     <Input
                       value={s.start}
                       aria-label={`scene ${s.id} start`}

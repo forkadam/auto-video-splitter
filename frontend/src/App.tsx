@@ -1,6 +1,12 @@
-import { useCallback, useEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { api, type RenameReport, type Workspace } from "@/lib/api"
 import { initBootstrap, isTauriRuntime, pickFolderNative } from "@/lib/bootstrap"
+import {
+  cutsToSyncScenes,
+  type ParentToPreviewMessage,
+  type PreviewSyncScene,
+  type PreviewToParentMessage,
+} from "@/lib/previewSync"
 import { useSSE, type DashboardEvent } from "@/lib/sse"
 import {
   CalendarClock,
@@ -8,6 +14,7 @@ import {
   X,
   FolderDown,
   FolderOpen,
+  LocateFixed,
   Play,
   Radar,
   Square,
@@ -36,6 +43,15 @@ import { DoctorDialog } from "./views/DoctorDialog"
 import { Logo } from "./components/Logo"
 
 const VIDEO_EXT_RE = /\.(mp4|mkv|mov|avi|m4v|webm)$/i
+const FOLLOW_PLAYBACK_STORAGE_KEY = "vsplit:follow-playback"
+
+function readInitialFollowPlayback(): boolean {
+  try {
+    return window.localStorage.getItem(FOLLOW_PLAYBACK_STORAGE_KEY) !== "0"
+  } catch {
+    return true
+  }
+}
 
 function folderBasename(p: string): string {
   const parts = p.replace(/[/\\]+$/, "").split(/[/\\]/)
@@ -57,6 +73,24 @@ export default function App() {
   const [cutsSlug, setCutsSlug] = useState<string | null>(null)
   const [externalCutsEvent, setExternalCutsEvent] = useState<{ slug: string; hash: string } | null>(null)
   const [previewSlug, setPreviewSlug] = useState<string | null>(null)
+  const [followPlayback, setFollowPlayback] = useState<boolean>(readInitialFollowPlayback)
+  const [previewPlayback, setPreviewPlayback] = useState<{
+    slug: string
+    currentTime: number
+    activeSceneId: number | null
+    paused: boolean
+    reason: string
+  } | null>(null)
+  const [draftScenesBySlug, setDraftScenesBySlug] = useState<{
+    slug: string
+    scenes: PreviewSyncScene[]
+  } | null>(null)
+  const [fetchedCutsScenes, setFetchedCutsScenes] = useState<{
+    slug: string
+    scenes: PreviewSyncScene[]
+  } | null>(null)
+  const previewIframeRef = useRef<HTMLIFrameElement | null>(null)
+  const pendingSeekRef = useRef<{ slug: string; time: number; play: boolean } | null>(null)
   const [collectOpen, setCollectOpen] = useState(false)
   const [renameOpen, setRenameOpen] = useState(false)
   const [doctorOpen, setDoctorOpen] = useState(false)
@@ -260,6 +294,110 @@ export default function App() {
       setLogOpen(null)
     }
   }, [previewSlug, cutsSlug, logOpen])
+
+  const activePreviewScenes = useMemo<PreviewSyncScene[] | null>(() => {
+    if (!previewSlug) return null
+    if (draftScenesBySlug && draftScenesBySlug.slug === previewSlug) {
+      return draftScenesBySlug.scenes
+    }
+    if (fetchedCutsScenes && fetchedCutsScenes.slug === previewSlug) {
+      return fetchedCutsScenes.scenes
+    }
+    return null
+  }, [previewSlug, draftScenesBySlug, fetchedCutsScenes])
+
+  const postToPreview = useCallback((slug: string, msg: ParentToPreviewMessage) => {
+    const win = previewIframeRef.current?.contentWindow
+    if (!win) return
+    let targetOrigin: string
+    try {
+      targetOrigin = new URL(api.workspaces.previewUrl(slug)).origin
+    } catch {
+      targetOrigin = "*"
+    }
+    win.postMessage(msg, targetOrigin)
+  }, [])
+
+  // Keep preview timeline synced with cuts.json even when CutsDrawer is closed.
+  useEffect(() => {
+    if (!previewSlug) return
+    let cancelled = false
+    api.workspaces.cuts.get(previewSlug)
+      .then((res) => {
+        if (cancelled) return
+        setFetchedCutsScenes({ slug: previewSlug, scenes: cutsToSyncScenes(res.cuts) })
+      })
+      .catch(() => { /* preview can still display detected scenes without cuts.json */ })
+    return () => { cancelled = true }
+  }, [previewSlug, externalCutsEvent])
+
+  // Push follow-playback setting into the active preview iframe.
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(FOLLOW_PLAYBACK_STORAGE_KEY, followPlayback ? "1" : "0")
+    } catch {
+      // ignore storage errors
+    }
+    if (previewSlug) {
+      postToPreview(previewSlug, { type: "vsplit:autoScroll", enabled: followPlayback })
+    }
+  }, [followPlayback, previewSlug, postToPreview])
+
+  // Push live kept/dropped scene states into the preview iframe's mini timeline.
+  useEffect(() => {
+    if (!previewSlug || !activePreviewScenes) return
+    postToPreview(previewSlug, { type: "vsplit:cuts", scenes: activePreviewScenes })
+  }, [previewSlug, activePreviewScenes, postToPreview])
+
+  // Listen to playback & ready events from the preview iframe.
+  useEffect(() => {
+    if (!previewSlug) return
+    const onMessage = (ev: MessageEvent) => {
+      const iframeWin = previewIframeRef.current?.contentWindow
+      if (!iframeWin || ev.source !== iframeWin) return
+      const data = ev.data as PreviewToParentMessage | null
+      if (!data || typeof data !== "object") return
+
+      if (data.type === "vsplit:ready") {
+        postToPreview(previewSlug, { type: "vsplit:autoScroll", enabled: followPlayback })
+        if (activePreviewScenes) {
+          postToPreview(previewSlug, { type: "vsplit:cuts", scenes: activePreviewScenes })
+        }
+        if (pendingSeekRef.current && pendingSeekRef.current.slug === previewSlug) {
+          const pending = pendingSeekRef.current
+          pendingSeekRef.current = null
+          postToPreview(previewSlug, { type: "vsplit:seek", time: pending.time, play: pending.play })
+        }
+      } else if (data.type === "vsplit:time") {
+        setPreviewPlayback({
+          slug: previewSlug,
+          currentTime: data.currentTime,
+          activeSceneId: data.activeSceneId,
+          paused: data.paused,
+          reason: data.reason,
+        })
+      }
+    }
+    window.addEventListener("message", onMessage)
+    return () => window.removeEventListener("message", onMessage)
+  }, [previewSlug, followPlayback, activePreviewScenes, postToPreview])
+
+  const handleSeekPreview = useCallback((slug: string, timeSeconds: number) => {
+    if (previewSlug === slug) {
+      postToPreview(slug, { type: "vsplit:seek", time: timeSeconds, play: true })
+    } else {
+      pendingSeekRef.current = { slug, time: timeSeconds, play: true }
+      setPreviewSlug(slug)
+    }
+  }, [previewSlug, postToPreview])
+
+  const handleDraftScenesChange = useCallback((slug: string, scenes: PreviewSyncScene[] | null) => {
+    if (scenes === null) {
+      setDraftScenesBySlug((prev) => (prev?.slug === slug ? null : prev))
+    } else {
+      setDraftScenesBySlug({ slug, scenes })
+    }
+  }, [])
 
   const handleRenamed = useCallback((report: RenameReport) => {
     const oldSlugs = new Set(
@@ -629,6 +767,17 @@ export default function App() {
             <div className="flex items-center gap-2 px-4 py-2.5 border-b border-border flex-shrink-0">
               <div className="text-sm font-medium truncate flex-1">{previewSlug}</div>
               <Button
+                variant={followPlayback ? "secondary" : "ghost"}
+                size="sm"
+                className="h-7 px-2.5 text-xs"
+                onClick={() => setFollowPlayback((v) => !v)}
+                aria-pressed={followPlayback}
+                title="Automatically scroll the active scene into view as the video plays"
+              >
+                <LocateFixed className="h-3.5 w-3.5 mr-1.5" />
+                Follow
+              </Button>
+              <Button
                 variant="ghost"
                 size="sm"
                 onClick={() => api.workspaces.openPreview(previewSlug)
@@ -642,6 +791,7 @@ export default function App() {
               </Button>
             </div>
             <iframe
+              ref={previewIframeRef}
               key={previewSlug}
               src={api.workspaces.previewUrl(previewSlug)}
               title={`${previewSlug} preview`}
@@ -661,6 +811,24 @@ export default function App() {
         externalCutsEvent={externalCutsEvent}
         onClose={() => { setCutsSlug(null); refetch() }}
         container={listCol}
+        activeSceneId={
+          previewSlug && cutsSlug === previewSlug && previewPlayback?.slug === previewSlug
+            ? previewPlayback.activeSceneId
+            : null
+        }
+        playbackPaused={
+          previewSlug && cutsSlug === previewSlug && previewPlayback?.slug === previewSlug
+            ? previewPlayback.paused
+            : true
+        }
+        playbackReason={
+          previewSlug && cutsSlug === previewSlug && previewPlayback?.slug === previewSlug
+            ? previewPlayback.reason
+            : null
+        }
+        followPlayback={followPlayback}
+        onSeekPreview={handleSeekPreview}
+        onDraftScenesChange={handleDraftScenesChange}
       />
       <ConfigDrawer
         open={configOpen}
