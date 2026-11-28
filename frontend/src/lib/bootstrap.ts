@@ -5,6 +5,14 @@ export type ServerBootstrap = {
   os: string
 }
 
+export type WindowState = {
+  x: number
+  y: number
+  width: number
+  height: number
+  maximized: boolean
+}
+
 export type AppConfig = {
   recent_folders: string[]
   last_folder: string | null
@@ -13,6 +21,8 @@ export type AppConfig = {
   ffprobe_path: string | null
   video_player: string | null
   wayland_disable_dmabuf: boolean
+  remember_window_state: boolean
+  window?: WindowState | null
 }
 
 let cachedBootstrap: ServerBootstrap | null = null
@@ -73,6 +83,12 @@ export async function setAppConfigNative(cfg: AppConfig): Promise<AppConfig | nu
   if (!isTauriRuntime()) return null
   const { invoke } = await import("@tauri-apps/api/core")
   return invoke<AppConfig>("set_app_config", { config: cfg })
+}
+
+export async function resetWindowStateNative(): Promise<AppConfig | null> {
+  if (!isTauriRuntime()) return null
+  const { invoke } = await import("@tauri-apps/api/core")
+  return invoke<AppConfig>("reset_window_state")
 }
 
 export async function repairCliShimNative(): Promise<string | null> {

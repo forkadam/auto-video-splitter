@@ -1,9 +1,11 @@
 pub mod cli_shim;
 pub mod commands;
 pub mod updater;
+pub mod window_state;
 
 use std::fs;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Instant;
 
 use tauri::{Manager, RunEvent};
@@ -15,10 +17,13 @@ use vsplit_core::paths::app_logs_dir;
 use vsplit_server::session::AppState as ServerAppState;
 use vsplit_server::{start_server, ServerBootstrap};
 
+use crate::window_state::WindowTracker;
+
 pub struct DesktopState {
     pub bootstrap: ServerBootstrap,
     pub server_state: ServerAppState,
     pub boot_ms: u128,
+    pub window_tracker: Arc<WindowTracker>,
 }
 
 fn init_logging() -> Option<tracing_appender::non_blocking::WorkerGuard> {
@@ -46,6 +51,7 @@ pub fn run() {
     let _log_guard = init_logging();
 
     let app_cfg = load_app_config().unwrap_or_default();
+    let window_tracker = Arc::new(WindowTracker::new(&app_cfg));
     let initial_root: Option<PathBuf> = std::env::var("VSPLIT_INITIAL_DIR")
         .ok()
         .map(PathBuf::from)
@@ -67,20 +73,31 @@ pub fn run() {
     );
 
     let server_state_for_exit = handle.state.clone();
+    let window_tracker_for_setup = Arc::clone(&window_tracker);
+    let window_tracker_for_exit = Arc::clone(&window_tracker);
     let desktop_state = DesktopState {
         bootstrap: handle.bootstrap,
         server_state: handle.state,
         boot_ms,
+        window_tracker,
     };
 
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(desktop_state)
-        .setup(|app| {
+        .setup(move |app| {
             // On Linux AppImage startup, keep `~/.local/bin/vsplit` version-locked to the GUI.
             if let Err(err) = cli_shim::sync_if_needed(app.handle()) {
                 tracing::warn!(error = %err, "failed to sync Linux CLI shim on startup");
+            }
+            if let Some(main_window) = app.get_webview_window("main") {
+                window_tracker_for_setup.restore_and_show(&main_window);
+                let main_window_for_events = main_window.clone();
+                let tracker_for_events = Arc::clone(&window_tracker_for_setup);
+                main_window.on_window_event(move |event| {
+                    tracker_for_events.on_window_event(&main_window_for_events, event);
+                });
             }
             Ok(())
         })
@@ -88,6 +105,7 @@ pub fn run() {
             commands::get_server_bootstrap,
             commands::get_app_config,
             commands::set_app_config,
+            commands::reset_window_state,
             commands::pick_folder,
             commands::pick_file,
             commands::repair_cli_shim,
@@ -99,6 +117,7 @@ pub fn run() {
 
     app.run(move |app_handle, event| {
         if let RunEvent::ExitRequested { .. } | RunEvent::Exit = event {
+            window_tracker_for_exit.flush();
             // Cancel any in-flight pipeline jobs and allow bounded child ffmpeg teardown.
             let active = server_state_for_exit.coordinator.active_count();
             if active > 0 {

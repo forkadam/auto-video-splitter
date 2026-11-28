@@ -81,6 +81,8 @@ export function DoctorDialog({ open, onOpenChange }: Props) {
       ffprobe_path: null,
       video_player: null,
       wayland_disable_dmabuf: false,
+      remember_window_state: true,
+      window: null,
     }
     await setAppConfigNative({ ...cfg, [which]: picked })
     setNotice(`Saved ${which} to app.toml. Re-checking…`)

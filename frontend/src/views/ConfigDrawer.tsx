@@ -6,6 +6,7 @@ import {
   FolderSearch,
   Info,
   Monitor,
+  RotateCcw,
   Scissors,
   SlidersHorizontal,
   Trash2,
@@ -35,6 +36,7 @@ import {
   getBootstrap,
   isTauriRuntime,
   pickFileNative,
+  resetWindowStateNative,
   setAppConfigNative,
   type AppConfig,
 } from "@/lib/bootstrap"
@@ -144,6 +146,12 @@ type PipelineCfg = {
   [key: string]: unknown
 }
 
+function serializeEditableAppConfig(ac: AppConfig): string {
+  const { window: _window, ...editable } = ac
+  void _window
+  return JSON.stringify(editable)
+}
+
 function folderBasename(p: string): string {
   const parts = p.replace(/[/\\]+$/, "").split(/[/\\]/)
   return parts[parts.length - 1] || p
@@ -243,7 +251,7 @@ export function ConfigDrawer({
         const ac = await getAppConfigNative()
         if (ac) {
           setAppCfg(ac)
-          setSavedAppCfgJson(JSON.stringify(ac))
+          setSavedAppCfgJson(serializeEditableAppConfig(ac))
           setCustomPlayerMode(!!ac.video_player)
         }
       }
@@ -262,7 +270,7 @@ export function ConfigDrawer({
         .then((ac) => {
           if (!cancelled && ac) {
             setAppCfg(ac)
-            setSavedAppCfgJson(JSON.stringify(ac))
+            setSavedAppCfgJson(serializeEditableAppConfig(ac))
             setCustomPlayerMode(!!ac.video_player)
           }
         })
@@ -320,7 +328,7 @@ export function ConfigDrawer({
 
   const appDirty = useMemo(() => {
     if (!appCfg || !savedAppCfgJson) return false
-    return JSON.stringify(appCfg) !== savedAppCfgJson
+    return serializeEditableAppConfig(appCfg) !== savedAppCfgJson
   }, [appCfg, savedAppCfgJson])
 
   const update = (path: string[], value: unknown) => {
@@ -463,14 +471,28 @@ export function ConfigDrawer({
       const saved = await setAppConfigNative(next)
       if (saved) {
         setAppCfg(saved)
-        setSavedAppCfgJson(JSON.stringify(saved))
+        setSavedAppCfgJson(serializeEditableAppConfig(saved))
         onRecentFoldersChange(saved.recent_folders)
       }
-      setNotice("Saved desktop settings to app.toml")
+      setNotice("Saved app settings to app.toml")
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : String(e))
     } finally {
       setSaving(false)
+    }
+  }
+
+  const handleResetWindow = async () => {
+    setError(null)
+    setNotice(null)
+    try {
+      const updated = await resetWindowStateNative()
+      if (updated) {
+        setAppCfg((prev) => (prev ? { ...prev, window: updated.window ?? null } : updated))
+      }
+      setNotice("Reset window to default size and position")
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : String(e))
     }
   }
 
@@ -503,7 +525,7 @@ export function ConfigDrawer({
           recent_folders: res.recent,
           last_folder: res.recent[0] ?? null,
         }
-        setSavedAppCfgJson(JSON.stringify(next))
+        setSavedAppCfgJson(serializeEditableAppConfig(next))
         return next
       })
       setNotice("Removed folder from recent list")
@@ -524,7 +546,7 @@ export function ConfigDrawer({
           recent_folders: [],
           last_folder: null,
         }
-        setSavedAppCfgJson(JSON.stringify(next))
+        setSavedAppCfgJson(serializeEditableAppConfig(next))
         return next
       })
       setNotice("Cleared recent folders")
@@ -562,7 +584,7 @@ export function ConfigDrawer({
     activeTab === "yaml"
       ? "Save YAML"
       : activeTab === "desktop"
-      ? "Save desktop settings"
+      ? "Save app settings"
       : "Save changes"
 
   const navBtnClass = (tab: TabId) =>
@@ -979,6 +1001,32 @@ export function ConfigDrawer({
 
                   {inTauri && appCfg && (
                     <div className="divide-y divide-border/60">
+                      <SettingRow
+                        label="Remember window position & size"
+                        description="Restore window size, position, and maximized state automatically on startup."
+                      >
+                        <div className="flex items-center gap-3">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            className="h-7 px-2.5 text-xs"
+                            onClick={() => void handleResetWindow()}
+                            title="Reset window to default 1240×820 size and center on screen"
+                          >
+                            <RotateCcw className="h-3 w-3 mr-1.5" />
+                            Reset window
+                          </Button>
+                          <Switch
+                            checked={appCfg.remember_window_state}
+                            onCheckedChange={(v) => {
+                              setNotice(null)
+                              setAppCfg({ ...appCfg, remember_window_state: v })
+                            }}
+                          />
+                        </div>
+                      </SettingRow>
+
                       <SettingRow
                         label="External video player"
                         description="Used when clicking Open externally ↗ on a video preview."

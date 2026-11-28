@@ -1,5 +1,5 @@
 use serde::Serialize;
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 use vsplit_core::config::{load_app_config, save_app_config};
 use vsplit_core::schemas::app_config::AppConfig;
@@ -32,13 +32,40 @@ pub fn get_app_config() -> Result<AppConfig, String> {
 }
 
 #[tauri::command]
-pub fn set_app_config(mut config: AppConfig) -> Result<AppConfig, String> {
+pub fn set_app_config(
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+    mut config: AppConfig,
+) -> Result<AppConfig, String> {
     config.max_recent_folders = config.effective_max_recent();
     config.prune_missing_recent_folders();
+    // Preserve live persisted window geometry so unrelated form saves never clobber it.
+    if let Ok(existing) = load_app_config() {
+        config.window = existing.window;
+    }
     save_app_config(&config).map_err(|e| e.to_string())?;
+    state.window_tracker.set_remember_enabled(
+        config.remember_window_state,
+        app.get_webview_window("main").as_ref(),
+    );
     // Refresh session MediaToolchain cache immediately so newly picked ffmpeg/ffprobe paths apply.
     let _ = refresh_toolchain(&config);
-    Ok(config)
+    load_app_config().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn reset_window_state(
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<AppConfig, String> {
+    if let Some(main_window) = app.get_webview_window("main") {
+        state.window_tracker.reset_window(&main_window)
+    } else {
+        let mut cfg = load_app_config().unwrap_or_default();
+        cfg.window = None;
+        save_app_config(&cfg).map_err(|e| e.to_string())?;
+        Ok(cfg)
+    }
 }
 
 #[tauri::command]

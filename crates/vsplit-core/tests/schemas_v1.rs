@@ -6,7 +6,7 @@ use chrono::Utc;
 use tempfile::TempDir;
 use vsplit_core::config::{load_resolved_config, write_project_config_raw};
 use vsplit_core::manifest::new_manifest;
-use vsplit_core::schemas::app_config::AppConfig;
+use vsplit_core::schemas::app_config::{AppConfig, WindowState};
 use vsplit_core::schemas::config::Config;
 use vsplit_core::schemas::cuts::{format_tc, is_valid_timestamp, parse_tc, CutsJson, Scene};
 use vsplit_core::schemas::index::Index;
@@ -191,4 +191,32 @@ fn app_config_recent_folders_deduplicates_and_caps_at_ten() {
     assert_eq!(app.recent_folders.len(), 10);
     assert_eq!(app.recent_folders[0], PathBuf::from("/folder-10"));
     let _unused: BTreeMap<String, usize> = BTreeMap::new();
+}
+
+#[test]
+fn app_config_window_state_defaults_and_toml_roundtrip() {
+    // Legacy app.toml without window fields defaults remember_window_state = true, window = None
+    let legacy: AppConfig = toml::from_str("max_recent_folders = 5\n").unwrap();
+    assert!(legacy.remember_window_state);
+    assert_eq!(legacy.window, None);
+
+    // Roundtrip with populated WindowState
+    let cfg = AppConfig {
+        window: Some(WindowState {
+            x: 120,
+            y: 80,
+            width: 1440,
+            height: 900,
+            maximized: true,
+        }),
+        ..Default::default()
+    };
+    let rendered = toml::to_string_pretty(&cfg).unwrap();
+    assert!(rendered.contains("[window]"));
+    let parsed: AppConfig = toml::from_str(&rendered).unwrap();
+    assert_eq!(parsed, cfg);
+
+    // When window is None, no [window] table is serialized
+    let empty_rendered = toml::to_string_pretty(&AppConfig::default()).unwrap();
+    assert!(!empty_rendered.contains("[window]"));
 }

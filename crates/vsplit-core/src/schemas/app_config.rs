@@ -8,6 +8,21 @@ fn default_max_recent_folders() -> usize {
     MAX_RECENT_FOLDERS
 }
 
+fn default_remember_window_state() -> bool {
+    true
+}
+
+/// Persisted main desktop window geometry (physical pixels).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WindowState {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+    #[serde(default)]
+    pub maximized: bool,
+}
+
 /// Strip Windows extended-length verbatim path prefixes (`\\?\D:\...` -> `D:\...`)
 /// produced by `std::fs::canonicalize` so persisted paths stay clean and readable.
 pub fn clean_display_path(path: PathBuf) -> PathBuf {
@@ -48,6 +63,10 @@ pub struct AppConfig {
     pub ffprobe_path: Option<PathBuf>,
     pub video_player: Option<PathBuf>,
     pub wayland_disable_dmabuf: bool,
+    #[serde(default = "default_remember_window_state")]
+    pub remember_window_state: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window: Option<WindowState>,
 }
 
 impl Default for AppConfig {
@@ -60,6 +79,8 @@ impl Default for AppConfig {
             ffprobe_path: None,
             video_player: None,
             wayland_disable_dmabuf: false,
+            remember_window_state: default_remember_window_state(),
+            window: None,
         }
     }
 }
